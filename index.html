@@ -31,6 +31,12 @@
   .alerta { color: var(--alerta); font-weight: 600; margin-left: 6px; }
   .pessoa { display: inline-block; padding: 2px 8px; margin: 3px 2px 0 0; border-radius: 999px; background: var(--fundo); border: 1px solid var(--linha); }
   .pessoa.eu { border-color: var(--acento); color: var(--acento); font-weight: 600; }
+  .pessoa.faltou { text-decoration: line-through; color: var(--suave); }
+  .tabela-larga { overflow-x: auto; margin: 0 -4px; }
+  table.quadro th, table.quadro td { padding: 6px 4px; vertical-align: top; }
+  table.quadro td:first-child { min-width: 92px; }
+  button.mini { background: none; color: var(--acento); border: 1px solid var(--linha); border-radius: 6px; padding: 1px 5px; font-size: 12px; margin-top: 3px; }
+  button.mini.mudada { border-color: var(--acento); font-weight: 600; }
   .barra { display: flex; justify-content: space-between; align-items: center; margin: 8px 0; }
   button, input, select { font: inherit; color: inherit; }
   button { background: var(--acento); color: var(--no-acento); border: 0; border-radius: 8px; padding: 8px 14px; cursor: pointer; }
@@ -128,7 +134,13 @@ var google = { script: { get run() {
     if (nome === 'withSuccessHandler') return f => { ok = f; return p; };
     if (nome === 'withFailureHandler') return f => { falha = f; return p; };
     return (...args) => {
-      if (nome === 'apiTextoSemana') { pedirServidor(nome, args, 3).then(ok, falha); return; }
+      // Consultas sem memória (com novas tentativas): o quadro, o texto da semana, e as leituras pedidas 'frescas'
+      // (ex.: exportar a escala, que não pode sair com dados antigos guardados no telemóvel).
+      const fresca = window._fresco; window._fresco = false;
+      if (nome === 'apiTextoSemana' || nome === 'apiQuadro' || fresca) {
+        pedirServidor(nome, args, 3).then(v => { if (LEITURAS.indexOf(nome) >= 0) gravarCache(chaveCache(nome, args), JSON.stringify(v)); ok(v); }, falha);
+        return;
+      }
       if (LEITURAS.indexOf(nome) < 0) {
         // ações: uma só tentativa; a seguir, memória limpa e novo pré-carregamento
         pedirServidor(nome, args).then(v => { limparCache(); ok(v); setTimeout(preCarregar, 3000); }, falha);
@@ -164,11 +176,14 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Ids e datas dentro de onclick: só letras, algarismos e hífen (esc() não protege contexto JavaScript).
 const idj = s => String(s === null || s === undefined ? '' : s).replace(/[^A-Za-z0-9_-]/g, '');
+// '2026-12-10T08:00' → 'quinta, 10/12 às 08:00'
+const quando = s => { if (!s) return ''; const p = s.slice(0, 10).split('-').map(Number), d = new Date(Date.UTC(p[0], p[1] - 1, p[2])).getUTCDay();
+  return ['domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'][d] + ', ' + s.slice(8, 10) + '/' + s.slice(5, 7) + ' às ' + s.slice(11, 16); };
 const fmt = n => String(Math.round(n * 10) / 10).replace('.', ',');
 const ORIGENS = { voluntario: 'voluntário', pontos: 'pontos', reatribuicao: 'reatribuído', manual: 'manual', troca: 'troca' };
 
 // Ações (tudo o que não é só consulta) mostram um aviso enquanto o servidor trabalha e não deixam carregar duas vezes.
-const SO_LEITURA = ['apiDados', 'apiRegisto', 'apiHistorico', 'apiEu', 'apiGestao', 'apiTextoSemana'];
+const SO_LEITURA = ['apiDados', 'apiRegisto', 'apiHistorico', 'apiEu', 'apiGestao', 'apiTextoSemana', 'apiQuadro'];
 function chamar(fn, ...args) {
   const acao = SO_LEITURA.indexOf(fn) < 0;
   if (acao && S.ocupado) return Promise.reject(new Error('Espera que a ação anterior termine.'));
@@ -286,7 +301,7 @@ async function verEscala() {
     dia.tarefas.forEach(t => {
       h += '<div class="cartao' + (t.faltam ? ' falta' : '') + '"><div class="linha"><span><strong>' + esc(t.hora_inicio) + '</strong> ' + esc(t.nome) + '</span>' +
         '<span class="suave">' + fmt(t.pontos) + ' pts' + (t.estado === 'confirmada' ? ' ✓' : '') + '</span></div><div>' +
-        t.pessoas.map(p => '<span class="pessoa' + (p.cadete_id === eu ? ' eu' : '') + '">' + esc(p.nome) + '</span>').join('') +
+        t.pessoas.map(p => '<span class="pessoa' + (p.cadete_id === eu ? ' eu' : '') + (p.falta ? ' faltou' : '') + '">' + esc(p.nome) + (p.falta ? ' (faltou)' : '') + '</span>').join('') +
         (t.faltam ? '<span class="alerta">faltam ' + t.faltam + '</span>' : '') + '</div>' +
         (admin ? '<button class="pequeno secundario" onclick="editarTarefa(\'' + idj(t.id) + '\')">Editar</button>' : '') + '</div>';
     });
@@ -311,7 +326,7 @@ async function historico(id) {
     const r = await chamar('apiHistorico', id);
     abrirModal('<h2>' + esc(r.nome) + '</h2>' + (r.linhas.length ? '<table>' + r.linhas.map(l =>
       '<tr><td>' + esc(l.data.slice(8) + '/' + l.data.slice(5, 7)) + ' ' + esc(l.hora_inicio) + '</td><td>' + esc(l.nome) + '<br><span class="suave">' + esc(ORIGENS[l.origem] || l.origem) +
-      (l.estado === 'confirmada' ? ' · feita' : ' · marcada') + '</span></td><td class="num">' + fmt(l.pontos) + '</td></tr>').join('') + '</table>' : '<p class="suave">Sem tarefas.</p>'));
+      (l.falta ? ' · <span class="alerta" style="margin-left:0">falta</span>' : l.estado === 'confirmada' ? ' · feita' : ' · marcada') + '</span></td><td class="num">' + fmt(l.pontos) + '</td></tr>').join('') + '</table>' : '<p class="suave">Sem tarefas.</p>'));
   });
 }
 
@@ -346,8 +361,10 @@ async function verEu() {
   if (r.trocasEnviadas.length) h += '<h2>Trocas que pediste</h2>' + r.trocasEnviadas.map(x => '<div class="cartao suave">' + esc(x.texto) + '</div>').join('');
   h += '<h2>Marcar indisponibilidade</h2><div class="cartao"><div class="grelha"><div><label>De</label><input type="date" id="ind-de"></div><div><label>Até</label><input type="date" id="ind-ate"></div></div>' +
     '<label>Motivo (opcional)</label><input id="ind-motivo" maxlength="200"><button onclick="marcarIndisponivel()">Marcar</button></div>';
-  h += '<h2>Quero fazer — semana de ' + esc(r.queroSemana.slice(8) + '/' + r.queroSemana.slice(5, 7)) + '</h2><div class="cartao escolhas"><p class="suave">Marca o que preferes fazer. O plano de domingo às ' + S.dados.cfg.hora_plano + 'h00 coloca-te primeiro' + (S.dados.cfg.limite_dia > 0 || S.dados.cfg.limite_semana > 0 ? ', dentro dos limites de tarefas fixas' : '') + '.</p>' +
-    r.opcoesQuero.map(o => '<label><input type="checkbox" ' + (o.marcado ? 'checked ' : '') + 'data-marcado="' + idj(o.marcado) + '" onchange="alternarQuero(this, \'' + idj(o.atividade_id) + '\', \'' + idj(o.data) + '\')">' + esc(o.rotulo) + ' — ' + esc(o.nome) + '</label>').join('') + '</div>';
+  h += '<h2>Quero fazer — semana de ' + esc(r.queroSemana.slice(8) + '/' + r.queroSemana.slice(5, 7)) + '</h2><div class="cartao escolhas"><p class="suave">Marcações abertas até ' + esc(quando(r.fecho)) + '. Podes marcar <strong>1 atividade por semana</strong>; quem marca primeiro tem prioridade. ' +
+    'No Bar não há limite: entram todos os que marcarem. As vagas que sobrarem são preenchidas por quem tem menos pontos.</p>' +
+    (r.opcoesQuero.length ? '' : '<p class="suave">Ainda não há atividades marcadas para esta semana.</p>') +
+    r.opcoesQuero.map(o => '<label><input type="checkbox" ' + (o.marcado ? 'checked ' : '') + 'data-marcado="' + idj(o.marcado) + '" onchange="alternarQuero(this, \'' + idj(o.atividade_id) + '\', \'' + idj(o.data) + '\')">' + esc(o.rotulo) + ' ' + esc(o.hora) + ' — ' + esc(o.nome) + (o.aberta ? ' <span class="suave">(sem limite)</span>' : '') + '</label>').join('') + '</div>';
   h += '<h2>As minhas marcações</h2>' + (r.disponibilidade.length ? r.disponibilidade.map(d => '<div class="cartao linha"><span>' + esc(d.texto) + '</span><button class="pequeno secundario" onclick="removerDisp(\'' + idj(d.id) + '\')">Remover</button></div>').join('') : '<p class="suave">Nenhuma.</p>');
   h += '<h2>Mudar o meu PIN</h2><div class="cartao"><label>PIN atual</label><input id="mp-atual" type="password" inputmode="numeric" autocomplete="off">' +
     '<div class="grelha"><div><label>PIN novo (6 a 8 algarismos)</label><input id="mp-novo" type="password" inputmode="numeric" autocomplete="off"></div>' +
@@ -426,7 +443,7 @@ async function verGestao() {
   h += '<h2>Nova tarefa extra</h2><div class="cartao"><label>Nome</label><input id="ex-nome" placeholder="Receção do 1.º ano">' +
     '<div class="grelha"><div><label>Data</label><input type="date" id="ex-data"></div><div><label>Hora</label><input type="time" id="ex-hora"></div>' +
     '<div><label>Duração (h)</label><input id="ex-dur" inputmode="decimal" placeholder="4"></div><div><label>Pessoas</label><input id="ex-vagas" inputmode="numeric" placeholder="4"></div></div>' +
-    '<details><summary>Voluntários que responderam no WhatsApp</summary><div class="escolhas">' +
+    '<details><summary>Voluntários</summary><div class="escolhas">' +
     g.cadetes.filter(c => c.ativo).map(c => '<label><input type="checkbox" class="ex-vol" value="' + esc(c.id) + '">' + esc(c.nome) + '</label>').join('') + '</div></details>' +
     '<p><button onclick="criarExtra()">Preencher</button></p></div>';
 
@@ -438,8 +455,16 @@ async function verGestao() {
     g.cadetes.filter(c => c.ativo).map(c => '<label><input type="checkbox" class="rf-p" value="' + esc(c.id) + '">' + esc(c.nome) + '</label>').join('') + '</div></details>' +
     '<p><button onclick="registarFeita()">Registar</button></p></div>';
 
+  const ss = g.semanaSeguinte;
+  h += '<h2>Plano automático</h2><div class="cartao"><p>Semana de ' + esc(ss.segunda.slice(8) + '/' + ss.segunda.slice(5, 7)) + ': ' +
+    (ss.gerada ? '<strong>gerada</strong>.' : 'gera-se ' + esc(quando(ss.fecho)) + ' (fecho das marcações).') + '</p>' +
+    (ss.gerada ? '<button class="secundario" onclick="partilharSemana(\'' + idj(ss.segunda) + '\')">Partilhar no WhatsApp</button> <button class="secundario" onclick="exportarSemana(\'' + idj(ss.segunda) + '\', \'csv\')">Exportar CSV</button> <button class="secundario" onclick="exportarSemana(\'' + idj(ss.segunda) + '\', \'word\')">Copiar para o Word</button>' : '') + '</div>';
+
+  h += '<h2>Atividades da semana de ' + esc(S.quadro ? S.quadro.segunda.slice(8) + '/' + S.quadro.segunda.slice(5, 7) : '…') + '</h2><div class="cartao" id="quadro"><p class="suave">A carregar o quadro…</p></div>';
+
   h += '<h2>Semana em vista (' + esc(S.segunda.slice(8) + '/' + S.segunda.slice(5, 7)) + ')</h2><div class="cartao"><p class="suave">Muda a semana no separador Escala.</p>' +
-    '<button onclick="gerarSemana()">Gerar / regenerar</button> <button class="secundario" onclick="partilharSemana()">Partilhar no WhatsApp</button></div>';
+    '<button onclick="gerarSemana()">Gerar / regenerar</button> <button class="secundario" onclick="partilharSemana()">Partilhar no WhatsApp</button> ' +
+    '<button class="secundario" onclick="exportarSemana(S.segunda, \'csv\')">Exportar CSV</button> <button class="secundario" onclick="exportarSemana(S.segunda, \'word\')">Copiar para o Word</button></div>';
 
   h += '<h2>Dias sem integração</h2><div class="cartao"><p class="suave">Cancela as tarefas desses dias que ainda não começaram (deixam de contar pontos) e o plano de domingo não as cria. Para um só dia de uma só tarefa, usa "Editar" na Escala.</p>' +
     '<div class="grelha"><div><label>De</label><input type="date" id="pa-de"></div><div><label>Até</label><input type="date" id="pa-ate"></div></div>' +
@@ -450,27 +475,103 @@ async function verGestao() {
     g.pausas.map(p => '<div class="cartao linha"><span>' + esc(p.texto) + '</span><button class="pequeno secundario" onclick="removerPausa(\'' + idj(p.id) + '\')">Remover</button></div>').join('');
 
   h += '<h2>Definições</h2><div class="cartao"><div class="grelha"><div><label>Máx. fixas por dia (0 = sem limite)</label><input id="cfg-dia" inputmode="numeric" value="' + esc(g.cfg.limite_dia) + '"></div>' +
-    '<div><label>Máx. fixas por semana (0 = sem limite)</label><input id="cfg-semana" inputmode="numeric" value="' + esc(g.cfg.limite_semana) + '"></div>' +
     '<div><label>Multiplicador fim de semana/feriado</label><input id="cfg-mult" inputmode="decimal" value="' + esc(fmt(g.cfg.multiplicador)) + '"></div>' +
-    '<div><label>Hora do plano de domingo</label><input id="cfg-hora" inputmode="numeric" value="' + esc(g.cfg.hora_plano) + '"></div></div><p class="suave">Os limites só contam tarefas fixas; as extras podem acumular na mesma pessoa. Se faltar gente, a vaga é preenchida na mesma por quem tem menos pontos.</p><button onclick="guardarConfig()">Guardar</button></div>';
+    '<div><label>Dia do plano</label><select id="cfg-dia-plano">' + ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'].map((n, i) => '<option value="' + i + '"' + (Number(g.cfg.dia_plano) === i ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
+    '<div><label>Hora do plano</label><input id="cfg-hora" inputmode="numeric" value="' + esc(g.cfg.hora_plano) + '"></div></div>' +
+    '<p class="suave">O plano gera a semana seguinte nesse dia e hora, e é também o fecho do "Quero fazer". O limite diário só conta tarefas fixas (não o Bar nem as extras). Depois de cada pessoa ter uma tarefa, começa uma nova volta. Se faltar gente, a vaga é preenchida na mesma por quem tem menos pontos.</p><button onclick="guardarConfig()">Guardar</button></div>';
 
   h += '<h2>Atividades fixas</h2><p class="suave">Dias: 1 = segunda … 5 = sexta, 6 = sábado, 0 = domingo. As alterações contam a partir do plano seguinte.</p>' +
     g.atividades.concat([{ id: '', nome: '', hora_inicio: '', duracao_h: '', pessoas: '', dias_semana: '1,2,3,4,5', ativa: true }]).map((a, i) =>
       '<div class="cartao"><label>Nome</label><input id="at-nome-' + i + '" value="' + esc(a.nome) + '" placeholder="Nova atividade">' +
       '<div class="grelha"><div><label>Hora</label><input type="time" id="at-hora-' + i + '" value="' + esc(a.hora_inicio) + '"></div><div><label>Duração (h)</label><input id="at-dur-' + i + '" inputmode="decimal" value="' + esc(a.duracao_h === '' ? '' : fmt(a.duracao_h)) + '"></div>' +
       '<div><label>Pessoas</label><input id="at-pes-' + i + '" inputmode="numeric" value="' + esc(a.pessoas) + '"></div><div><label>Dias</label><input id="at-dias-' + i + '" value="' + esc(a.dias_semana) + '"></div></div>' +
-      '<label class="escolhas"><input type="checkbox" id="at-ativa-' + i + '" ' + (a.ativa ? 'checked' : '') + '>Ativa</label>' +
+      '<div class="escolhas"><label><input type="checkbox" id="at-ativa-' + i + '" ' + (a.ativa ? 'checked' : '') + '>Ativa</label>' +
+      '<label><input type="checkbox" id="at-opc-' + i + '" ' + (a.opcional ? 'checked' : '') + '>Só quando escolhida no quadro (ex.: corridas)</label>' +
+      '<label><input type="checkbox" id="at-aberta-' + i + '" ' + (a.aberta ? 'checked' : '') + '>Todos os voluntários entram; as pessoas são um mínimo (ex.: Bar)</label></div>' +
       '<button class="pequeno" onclick="guardarAtividade(' + i + ', \'' + idj(a.id) + '\')">' + (a.id ? 'Guardar' : 'Criar') + '</button></div>').join('');
 
   h += '<h2>Cadetes</h2><p class="suave">Para desativar alguém, desmarca "Ativo" e carrega em Guardar: as tarefas futuras passam para outros e sai da tabela de horas. Para voltar a ativar, marca de novo. Quem ainda não escolheu o seu PIN aparece com "PIN por mudar"; ao escrever um PIN novo para alguém, essa pessoa terá de o mudar quando entrar.</p>' +
     (g.cadetes.some(c => c.ativo && c.pin_provisorio) ? '<p><strong>' + g.cadetes.filter(c => c.ativo && c.pin_provisorio).length + '</strong> cadete(s) ainda com PIN por mudar.</p>' : '') +
     g.cadetes.map(c => '<div class="cartao"><div class="linha"><strong>' + esc(c.nome) + (c.pin_provisorio ? ' <span class="alerta">PIN por mudar</span>' : '') + '</strong>' +
     '<span class="escolhas"><label><input type="checkbox" id="cd-ativo-' + esc(c.id) + '" ' + (c.ativo ? 'checked' : '') + '>Ativo</label><label><input type="checkbox" id="cd-admin-' + esc(c.id) + '" ' + (c.admin ? 'checked' : '') + '>Admin</label></span></div>' +
+    '<label>Nome</label><input id="cd-nome-' + esc(c.id) + '" value="' + esc(c.nome) + '" maxlength="40">' +
     '<input id="cd-pin-' + esc(c.id) + '" inputmode="numeric" placeholder="Novo PIN, 6 algarismos (vazio = manter)"><button class="pequeno" onclick="guardarCadete(\'' + idj(c.id) + '\')">Guardar</button></div>').join('');
 
   h += '<h2>Feriados</h2>' + g.feriados.map(f => '<div class="cartao linha"><span>' + esc(f.data) + ' — ' + esc(f.nome) + '</span><button class="pequeno secundario" onclick="removerFeriado(\'' + idj(f.id) + '\')">Remover</button></div>').join('') +
     '<div class="cartao"><div class="grelha"><div><label>Data</label><input type="date" id="fe-data"></div><div><label>Nome</label><input id="fe-nome"></div></div><button class="pequeno" onclick="adicionarFeriado()">Adicionar</button></div>';
   if (!mostrar('gestao', h)) return;
+  verQuadro().catch(e => { if ($('#quadro')) $('#quadro').innerHTML = '<p class="alerta" style="margin-left:0">' + esc(e.message) + '</p><button class="secundario" onclick="verQuadro()">Tentar outra vez</button>'; });
+}
+
+// ---------- Quadro "Atividades da semana" ----------
+// S.quadro: o que veio do servidor; S.quadroAlt: células mudadas no ecrã e ainda não guardadas.
+async function verQuadro(segunda) {
+  const alvo = segunda || (S.quadro && S.quadro.segunda) || null;
+  const q = await chamar('apiQuadro', token(), alvo);
+  if (S.aba !== 'gestao' || !$('#quadro')) return;
+  // Alterações por guardar da mesma semana mantêm-se quando a Gestão é redesenhada por outra ação.
+  if (!S.quadro || S.quadro.segunda !== q.segunda || S.quadroFresco) S.quadroAlt = {};
+  S.quadroFresco = false;
+  S.quadro = q;
+  desenharQuadro();
+}
+function celulaQuadro(ai, di) {
+  const a = S.quadro.atividades[ai], c = a.dias[di], k = a.id + '|' + c.dia;
+  return Object.assign({}, c, S.quadroAlt[k] || {});
+}
+function desenharQuadro() {
+  const q = S.quadro, dias = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+  const titulo = document.querySelectorAll('#conteudo h2');
+  titulo.forEach(h => { if (/^Atividades da semana/.test(h.textContent)) h.textContent = 'Atividades da semana de ' + q.segunda.slice(8) + '/' + q.segunda.slice(5, 7); });
+  let h = '<div class="barra"><button class="secundario" onclick="mudarQuadro(-7)">‹</button><span class="suave">' + (q.gerada ? 'Semana já gerada: ao guardar, as tarefas por começar acompanham.' : 'Fecho e plano: ' + esc(quando(q.fecho)) + '.') + '</span><button class="secundario" onclick="mudarQuadro(7)">›</button></div>' +
+    '<div class="tabela-larga"><table class="quadro"><tr><th>Atividade</th>' +
+    dias.map((d, i) => { const p = q.segunda.split('-').map(Number), dt = new Date(Date.UTC(p[0], p[1] - 1, p[2] + i)); return '<th class="num">' + d + '<br><span class="suave">' + String(dt.getUTCDate()).padStart(2, '0') + '</span></th>'; }).join('') + '</tr>';
+  q.atividades.forEach((a, ai) => {
+    h += '<tr><td>' + esc(a.nome) + (a.opcional ? ' <span class="suave">(opcional)</span>' : '') + '</td>';
+    a.dias.forEach((_, di) => {
+      const c = celulaQuadro(ai, di), bloqueada = c.feriado || c.pausa;
+      const muda = c.ativo && (c.nome !== a.nome || c.hora !== a.hora_inicio);
+      h += '<td class="num' + (bloqueada ? ' suave' : '') + '"><input type="checkbox" aria-label="' + esc(a.nome + ' ' + dias[di]) + '" ' + (c.ativo ? 'checked ' : '') + (bloqueada ? 'disabled ' : '') +
+        'onchange="ligarCelula(' + ai + ', ' + di + ', this.checked)">' +
+        (bloqueada ? '<br><span class="suave">' + (c.feriado ? 'feriado' : 'pausa') + '</span>' : c.ativo ? '<br><button class="mini' + (muda ? ' mudada' : '') + '" onclick="editarCelula(' + ai + ', ' + di + ')" title="Nome e hora só neste dia">' + esc(c.hora) + (muda && c.nome !== a.nome ? ' ✎' : '') + '</button>' : '') + '</td>';
+    });
+    h += '</tr>';
+  });
+  h += '</table></div><p class="suave">Toca na hora de uma célula ligada para mudar o nome ou a hora só nesse dia (ex.: "FOCA", "OU com espada", corrida às 05:30).</p>' +
+    '<button onclick="guardarQuadro()">Guardar quadro</button>' + (Object.keys(S.quadroAlt).length ? ' <span class="alerta">' + Object.keys(S.quadroAlt).length + ' alteração(ões) por guardar</span>' : '');
+  $('#quadro').innerHTML = h;
+}
+function mudarQuadro(n) {
+  if (Object.keys(S.quadroAlt || {}).length) { avisar('Há alterações por guardar: carrega em "Guardar quadro" antes de mudar de semana.', true); return; }
+  const p = S.quadro.segunda.split('-').map(Number);
+  verQuadro(new Date(Date.UTC(p[0], p[1] - 1, p[2] + n)).toISOString().slice(0, 10)).catch(e => avisar(e.message, true));
+}
+function alterarCelula(ai, di, mudanca) {
+  const a = S.quadro.atividades[ai], c = a.dias[di], k = a.id + '|' + c.dia;
+  const atual = Object.assign({}, c, S.quadroAlt[k] || {}, mudanca);
+  if (atual.ativo === c.ativo && atual.nome === c.nome && atual.hora === c.hora) delete S.quadroAlt[k];
+  else S.quadroAlt[k] = { atividade_id: a.id, dia: c.dia, ativo: atual.ativo, nome: atual.nome, hora: atual.hora };
+  desenharQuadro();
+}
+function ligarCelula(ai, di, ligada) { alterarCelula(ai, di, { ativo: ligada }); }
+function editarCelula(ai, di) {
+  const a = S.quadro.atividades[ai], c = celulaQuadro(ai, di);
+  abrirModal('<h2>' + esc(a.nome) + ' — ' + esc(c.data.slice(8) + '/' + c.data.slice(5, 7)) + '</h2><p class="suave">Só nesta semana e neste dia.</p>' +
+    '<label>Nome</label><input id="qc-nome" value="' + esc(c.nome) + '" maxlength="60" placeholder="' + esc(a.nome) + '">' +
+    '<label>Hora</label><input type="time" id="qc-hora" value="' + esc(c.hora) + '">' +
+    '<p><button id="qc-ok">Aplicar</button> <button class="secundario" id="qc-repor">Repor o habitual</button></p>');
+  $('#qc-ok').onclick = () => { const nome = val('qc-nome').trim() || a.nome, hora = val('qc-hora') || a.hora_inicio; fecharModal(); alterarCelula(ai, di, { nome: nome, hora: hora }); };
+  $('#qc-repor').onclick = () => { fecharModal(); alterarCelula(ai, di, { nome: a.nome, hora: a.hora_inicio }); };
+}
+function guardarQuadro() {
+  const celulas = Object.values(S.quadroAlt || {});
+  if (!celulas.length) return avisar('Não há alterações por guardar.');
+  tentar(async () => {
+    const r = await chamar('apiGuardarSemana', token(), S.quadro.segunda, celulas);
+    S.quadroFresco = true; // guardado: o que vem a seguir do servidor substitui as alterações locais
+    avisar('Quadro guardado.' + (r.canceladas + r.criadas + r.atualizadas ? ' Tarefas: ' + r.criadas + ' criada(s), ' + r.canceladas + ' cancelada(s), ' + r.atualizadas + ' atualizada(s).' : ''));
+    await verQuadro(S.quadro.segunda);
+  });
 }
 
 const val = id => $('#' + id).value;
@@ -488,15 +589,38 @@ async function registarFeita() {
   });
 }
 async function gerarSemana() { if (await confirmar('Gerar ou regenerar a semana de ' + S.segunda + '? Trocas e ajustes manuais mantêm-se.', 'Gerar')) acaoAdmin('apiGerarSemana', S.segunda); }
-function partilharSemana() { tentar(async () => partilhar(await chamar('apiTextoSemana', S.segunda))); }
-function guardarConfig() { acaoAdmin('apiGuardarConfig', { limite_dia: val('cfg-dia'), limite_semana: val('cfg-semana'), multiplicador: val('cfg-mult'), hora_plano: val('cfg-hora') }); }
+function partilharSemana(segunda) { tentar(async () => partilhar(await chamar('apiTextoSemana', segunda || S.segunda))); }
+// Escala de uma semana para colar no planeamento em Word (tabela) ou abrir no Excel (CSV com ; e BOM).
+function exportarSemana(segunda, modo) {
+  tentar(async () => {
+    window._fresco = true; // na página do GitHub Pages: buscar ao servidor, nunca à memória do telemóvel
+    const d = await chamar('apiDados', segunda);
+    const linhas = [['Dia', 'Hora', 'Atividade', 'Pessoas']];
+    d.dias.forEach(dia => dia.tarefas.forEach(t => linhas.push([dia.rotulo, t.hora_inicio, t.nome, t.pessoas.map(p => p.nome + (p.falta ? ' (faltou)' : '')).join(', ')])));
+    if (linhas.length === 1) return avisar('Essa semana ainda não tem tarefas.', true);
+    if (modo === 'word') {
+      const texto = linhas.map(l => l.join('\t')).join('\n');
+      try { await navigator.clipboard.writeText(texto); avisar('Copiado: cola no Word (fica em tabela se colares numa tabela ou usares "Converter texto em tabela").'); }
+      catch (e) { abrirModal('<h2>Copiar para o Word</h2><textarea style="width:100%;height:240px" readonly>' + esc(texto) + '</textarea>'); }
+      return;
+    }
+    const csv = '﻿' + linhas.map(l => l.map(x => '"' + String(x).replace(/"/g, '""') + '"').join(';')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'escala-' + segunda.slice(8) + '-' + segunda.slice(5, 7) + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  });
+}
+function guardarConfig() { acaoAdmin('apiGuardarConfig', { limite_dia: val('cfg-dia'), multiplicador: val('cfg-mult'), dia_plano: val('cfg-dia-plano'), hora_plano: val('cfg-hora') }); }
 function guardarAtividade(i, id) {
-  acaoAdmin('apiGuardarAtividade', { id: id, nome: val('at-nome-' + i), hora_inicio: val('at-hora-' + i), duracao_h: val('at-dur-' + i), pessoas: val('at-pes-' + i), dias_semana: val('at-dias-' + i), ativa: $('#at-ativa-' + i).checked });
+  acaoAdmin('apiGuardarAtividade', { id: id, nome: val('at-nome-' + i), hora_inicio: val('at-hora-' + i), duracao_h: val('at-dur-' + i), pessoas: val('at-pes-' + i), dias_semana: val('at-dias-' + i),
+    ativa: $('#at-ativa-' + i).checked, opcional: $('#at-opc-' + i).checked, aberta: $('#at-aberta-' + i).checked });
 }
 async function guardarCadete(id) {
   const ativo = $('#cd-ativo-' + id).checked;
   if (!ativo && !(await confirmar('Desativar este cadete? As tarefas futuras dele passam para outros.', 'Desativar'))) return;
-  acaoAdmin('apiGuardarCadete', { id: id, ativo: ativo, admin: $('#cd-admin-' + id).checked, pin: val('cd-pin-' + id).trim() });
+  acaoAdmin('apiGuardarCadete', { id: id, nome: val('cd-nome-' + id).trim(), ativo: ativo, admin: $('#cd-admin-' + id).checked, pin: val('cd-pin-' + id).trim() });
 }
 async function criarPausa() {
   const atividades = [...document.querySelectorAll('.pa-at:checked')].map(c => c.value), extras = $('#pa-extras').checked;
@@ -525,8 +649,11 @@ function editarTarefa(id) {
     '<div><label>Pessoas</label><input id="ed-vagas" inputmode="numeric" value="' + esc(t.vagas) + '"></div>' +
     '<div><label>Horas reais (vazio = previstas)</label><input id="ed-reais" inputmode="decimal" value="' + esc(t.horas_reais_h === null ? '' : fmt(t.horas_reais_h)) + '"></div></div>' +
     '<button id="ed-guardar">Guardar</button><h2>Pessoas</h2>' +
-    t.pessoas.map(p => '<div class="cartao"><div class="linha"><span>' + esc(p.nome) + '</span><span class="suave">' + esc(ORIGENS[p.origem] || p.origem) + '</span></div>' +
-      '<select id="sub-' + esc(p.id) + '"><option value="">Substituir por…</option>' + opcoes + '</select><button class="pequeno" onclick="substituir(\'' + idj(p.id) + '\')">Substituir</button></div>').join('') +
+    t.pessoas.map(p => '<div class="cartao"><div class="linha"><span>' + esc(p.nome) + (p.falta ? ' <span class="alerta" style="margin-left:0">faltou</span>' : '') + '</span><span class="suave">' + esc(ORIGENS[p.origem] || p.origem) + '</span></div>' +
+      '<select id="sub-' + esc(p.id) + '"><option value="">Substituir por…</option>' + opcoes + '</select><button class="pequeno" onclick="substituir(\'' + idj(p.id) + '\')">Substituir</button> ' +
+      '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'retirado\', false)">Retirar</button> ' +
+      (t.estado === 'agendada' ? '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'retirado\', true)">Retirar e preencher</button> ' : '') +
+      (p.falta ? '' : '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'faltou\', false)">Faltou</button>') + '</div>').join('') +
     '<div class="cartao"><label>Acrescentar pessoa que também fez esta tarefa</label><select id="ed-mais"><option value="">Escolhe…</option>' + opcoes + '</select><button class="pequeno" id="ed-acrescentar">Acrescentar</button></div>' +
     '<p><button class="secundario" id="ed-cancelar">Cancelar tarefa</button></p>');
   $('#ed-acrescentar').onclick = () => {
@@ -541,6 +668,18 @@ function editarTarefa(id) {
     acaoAdmin('apiEditarTarefa', id, dados);
   };
   $('#ed-cancelar').onclick = async () => { if (await confirmar('Cancelar esta tarefa? Deixa de contar pontos.', 'Cancelar tarefa')) { fecharModal(); acaoAdmin('apiCancelarTarefa', id); } };
+}
+// Retirar: deixa de estar na tarefa (e de contar pontos). Faltou: fica registado como falta, sem pontos.
+async function removerPessoa(atribId, motivo, preencher) {
+  const texto = motivo === 'faltou' ? 'Marcar como falta? Fica no histórico e não conta pontos.'
+    : preencher ? 'Retirar desta tarefa e preencher a vaga com quem tem menos pontos?' : 'Retirar desta tarefa? A vaga fica por preencher.';
+  if (!(await confirmar(texto, motivo === 'faltou' ? 'Faltou' : 'Retirar'))) return;
+  fecharModal();
+  tentar(async () => {
+    const r = await chamar('apiRemoverPessoa', token(), atribId, motivo, preencher);
+    avisar(motivo === 'faltou' ? 'Falta registada.' : r.preenchida ? 'Retirado; a vaga foi preenchida.' : 'Retirado.');
+    render();
+  });
 }
 function substituir(atribId) {
   const novo = val('sub-' + atribId);
