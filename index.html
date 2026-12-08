@@ -361,10 +361,19 @@ async function verEu() {
   if (r.trocasEnviadas.length) h += '<h2>Trocas que pediste</h2>' + r.trocasEnviadas.map(x => '<div class="cartao suave">' + esc(x.texto) + '</div>').join('');
   h += '<h2>Marcar indisponibilidade</h2><div class="cartao"><div class="grelha"><div><label>De</label><input type="date" id="ind-de"></div><div><label>Até</label><input type="date" id="ind-ate"></div></div>' +
     '<label>Motivo (opcional)</label><input id="ind-motivo" maxlength="200"><button onclick="marcarIndisponivel()">Marcar</button></div>';
-  h += '<h2>Quero fazer — semana de ' + esc(r.queroSemana.slice(8) + '/' + r.queroSemana.slice(5, 7)) + '</h2><div class="cartao escolhas"><p class="suave">Marcações abertas até ' + esc(quando(r.fecho)) + '. Podes marcar <strong>1 atividade por semana</strong>; quem marca primeiro tem prioridade. ' +
-    'No Bar não há limite: entram todos os que marcarem. As vagas que sobrarem são preenchidas por quem tem menos pontos.</p>' +
+  h += '<h2>Quero fazer — semana de ' + esc(r.queroSemana.slice(8) + '/' + r.queroSemana.slice(5, 7)) + '</h2><div class="cartao escolhas"><p class="suave">' +
+    (r.fase === 1
+      ? '<strong>1.ª fase, até ' + esc(quando(r.fimFase1)) + ':</strong> cada pessoa marca <strong>1 atividade</strong>, para todos terem a mesma oportunidade. A partir daí e até ' + esc(quando(r.fecho)) + ', podes marcar mais nas vagas que sobrarem.'
+      : '<strong>2.ª fase, até ' + esc(quando(r.fecho)) + ':</strong> podes marcar mais atividades nas vagas que ainda houver.') +
+    ' Quem marca primeiro tem prioridade. No Bar não há limite: entram todos os que marcarem. As atividades completas não se podem marcar. O resto das vagas é preenchido por quem tem menos pontos.</p>' +
     (r.opcoesQuero.length ? '' : '<p class="suave">Ainda não há atividades marcadas para esta semana.</p>') +
-    r.opcoesQuero.map(o => '<label><input type="checkbox" ' + (o.marcado ? 'checked ' : '') + 'data-marcado="' + idj(o.marcado) + '" onchange="alternarQuero(this, \'' + idj(o.atividade_id) + '\', \'' + idj(o.data) + '\')">' + esc(o.rotulo) + ' ' + esc(o.hora) + ' — ' + esc(o.nome) + (o.aberta ? ' <span class="suave">(sem limite)</span>' : '') + '</label>').join('') + '</div>';
+    r.opcoesQuero.map(o => {
+      const fechada = o.completa && !o.marcado; // completa: só quem já marcou pode desmarcar
+      return '<label' + (fechada ? ' class="suave"' : '') + '><input type="checkbox" ' + (o.marcado ? 'checked ' : '') + (fechada ? 'disabled ' : '') +
+        'data-marcado="' + idj(o.marcado) + '" data-ocupadas="' + Number(o.ocupadas) + '" data-vagas="' + Number(o.vagas) + '" data-aberta="' + (o.aberta ? '1' : '') + '" ' +
+        'onchange="alternarQuero(this, \'' + idj(o.atividade_id) + '\', \'' + idj(o.data) + '\')">' + esc(o.rotulo) + ' ' + esc(o.hora) + ' — ' + esc(o.nome) +
+        ' <span class="suave lotacao">' + textoLotacao(o.ocupadas, o.vagas, o.aberta) + '</span></label>';
+    }).join('') + '</div>';
   h += '<h2>As minhas marcações</h2>' + (r.disponibilidade.length ? r.disponibilidade.map(d => '<div class="cartao linha"><span>' + esc(d.texto) + '</span><button class="pequeno secundario" onclick="removerDisp(\'' + idj(d.id) + '\')">Remover</button></div>').join('') : '<p class="suave">Nenhuma.</p>');
   h += '<h2>Mudar o meu PIN</h2><div class="cartao"><label>PIN atual</label><input id="mp-atual" type="password" inputmode="numeric" autocomplete="off">' +
     '<div class="grelha"><div><label>PIN novo (6 a 8 algarismos)</label><input id="mp-novo" type="password" inputmode="numeric" autocomplete="off"></div>' +
@@ -418,12 +427,22 @@ function marcarIndisponivel() {
 }
 // A caixa muda logo; a gravação corre em fila em segundo plano, sem recarregar o ecrã.
 // Se o servidor recusar, a caixa volta ao estado anterior e aparece o erro.
+// '2/3', '2/3 · completa' ou, no Bar, '9 · sem limite'
+function textoLotacao(ocupadas, vagas, aberta) {
+  if (aberta) return '(' + ocupadas + ' · sem limite)';
+  return '(' + ocupadas + '/' + vagas + (ocupadas >= vagas ? ' · completa' : '') + ')';
+}
 function alternarQuero(caixa, atividadeId, data) {
   const marcar = caixa.checked;
   S.filaQuero = (S.filaQuero || Promise.resolve()).then(async () => {
     try {
       if (marcar) caixa.dataset.marcado = (await chamar('apiQueroFazer', token(), atividadeId, data)).id;
       else if (caixa.dataset.marcado) { await chamar('apiRemoverDisponibilidade', token(), caixa.dataset.marcado); caixa.dataset.marcado = ''; }
+      // atualiza a lotação mostrada sem recarregar o ecrã
+      const ocupadas = Math.max(0, Number(caixa.dataset.ocupadas) + (marcar ? 1 : -1));
+      caixa.dataset.ocupadas = ocupadas;
+      const lot = caixa.parentElement.querySelector('.lotacao');
+      if (lot) lot.textContent = textoLotacao(ocupadas, Number(caixa.dataset.vagas), !!caixa.dataset.aberta);
       avisar(marcar ? 'Marcado.' : 'Desmarcado.');
     } catch (e) {
       caixa.checked = !marcar;
@@ -466,7 +485,7 @@ async function verGestao() {
     '<button onclick="gerarSemana()">Gerar / regenerar</button> <button class="secundario" onclick="partilharSemana()">Partilhar no WhatsApp</button> ' +
     '<button class="secundario" onclick="exportarSemana(S.segunda, \'csv\')">Exportar CSV</button> <button class="secundario" onclick="exportarSemana(S.segunda, \'word\')">Copiar para o Word</button></div>';
 
-  h += '<h2>Dias sem integração</h2><div class="cartao"><p class="suave">Cancela as tarefas desses dias que ainda não começaram (deixam de contar pontos) e o plano de domingo não as cria. Para um só dia de uma só tarefa, usa "Editar" na Escala.</p>' +
+  h += '<h2>Dias sem integração</h2><div class="cartao"><p class="suave">Cancela as tarefas desses dias que ainda não começaram (deixam de contar pontos) e o plano automático não as cria. Para um só dia de uma só tarefa, usa "Editar" na Escala.</p>' +
     '<div class="grelha"><div><label>De</label><input type="date" id="pa-de"></div><div><label>Até</label><input type="date" id="pa-ate"></div></div>' +
     '<label>Motivo (opcional)</label><input id="pa-motivo" maxlength="100" placeholder="Férias de Natal">' +
     '<div class="escolhas">' + g.atividades.filter(a => a.ativa).map(a => '<label><input type="checkbox" class="pa-at" value="' + esc(a.id) + '" checked>' + esc(a.nome) + '</label>').join('') +
@@ -477,8 +496,10 @@ async function verGestao() {
   h += '<h2>Definições</h2><div class="cartao"><div class="grelha"><div><label>Máx. fixas por dia (0 = sem limite)</label><input id="cfg-dia" inputmode="numeric" value="' + esc(g.cfg.limite_dia) + '"></div>' +
     '<div><label>Multiplicador fim de semana/feriado</label><input id="cfg-mult" inputmode="decimal" value="' + esc(fmt(g.cfg.multiplicador)) + '"></div>' +
     '<div><label>Dia do plano</label><select id="cfg-dia-plano">' + ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'].map((n, i) => '<option value="' + i + '"' + (Number(g.cfg.dia_plano) === i ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
-    '<div><label>Hora do plano</label><input id="cfg-hora" inputmode="numeric" value="' + esc(g.cfg.hora_plano) + '"></div></div>' +
-    '<p class="suave">O plano gera a semana seguinte nesse dia e hora, e é também o fecho do "Quero fazer". O limite diário só conta tarefas fixas (não o Bar nem as extras). Depois de cada pessoa ter uma tarefa, começa uma nova volta. Se faltar gente, a vaga é preenchida na mesma por quem tem menos pontos.</p><button onclick="guardarConfig()">Guardar</button></div>';
+    '<div><label>Hora do plano</label><input id="cfg-hora" inputmode="numeric" value="' + esc(g.cfg.hora_plano) + '"></div>' +
+    '<div><label>Fim da 1.ª fase (dia)</label><select id="cfg-dia-fase1">' + ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'].map((n, i) => '<option value="' + i + '"' + (Number(g.cfg.dia_fase1) === i ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></div>' +
+    '<div><label>Fim da 1.ª fase (hora)</label><input id="cfg-hora-fase1" inputmode="numeric" value="' + esc(g.cfg.hora_fase1) + '"></div></div>' +
+    '<p class="suave">"Quero fazer": até ao fim da 1.ª fase cada pessoa marca só 1 atividade (o Bar não conta); depois, até ao plano, pode marcar mais nas vagas que sobrarem. O plano gera a semana seguinte no seu dia e hora, e é também o fecho do "Quero fazer". O limite diário só conta tarefas fixas (não o Bar nem as extras). Depois de cada pessoa ter uma tarefa, começa uma nova volta. Se faltar gente, a vaga é preenchida na mesma por quem tem menos pontos.</p><button onclick="guardarConfig()">Guardar</button></div>';
 
   h += '<h2>Atividades fixas</h2><p class="suave">Dias: 1 = segunda … 5 = sexta, 6 = sábado, 0 = domingo. As alterações contam a partir do plano seguinte.</p>' +
     g.atividades.concat([{ id: '', nome: '', hora_inicio: '', duracao_h: '', pessoas: '', dias_semana: '1,2,3,4,5', ativa: true }]).map((a, i) =>
@@ -612,7 +633,7 @@ function exportarSemana(segunda, modo) {
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   });
 }
-function guardarConfig() { acaoAdmin('apiGuardarConfig', { limite_dia: val('cfg-dia'), multiplicador: val('cfg-mult'), dia_plano: val('cfg-dia-plano'), hora_plano: val('cfg-hora') }); }
+function guardarConfig() { acaoAdmin('apiGuardarConfig', { limite_dia: val('cfg-dia'), multiplicador: val('cfg-mult'), dia_plano: val('cfg-dia-plano'), hora_plano: val('cfg-hora'), dia_fase1: val('cfg-dia-fase1'), hora_fase1: val('cfg-hora-fase1') }); }
 function guardarAtividade(i, id) {
   acaoAdmin('apiGuardarAtividade', { id: id, nome: val('at-nome-' + i), hora_inicio: val('at-hora-' + i), duracao_h: val('at-dur-' + i), pessoas: val('at-pes-' + i), dias_semana: val('at-dias-' + i),
     ativa: $('#at-ativa-' + i).checked, opcional: $('#at-opc-' + i).checked, aberta: $('#at-aberta-' + i).checked });
@@ -652,8 +673,7 @@ function editarTarefa(id) {
     t.pessoas.map(p => '<div class="cartao"><div class="linha"><span>' + esc(p.nome) + (p.falta ? ' <span class="alerta" style="margin-left:0">faltou</span>' : '') + '</span><span class="suave">' + esc(ORIGENS[p.origem] || p.origem) + '</span></div>' +
       '<select id="sub-' + esc(p.id) + '"><option value="">Substituir por…</option>' + opcoes + '</select><button class="pequeno" onclick="substituir(\'' + idj(p.id) + '\')">Substituir</button> ' +
       '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'retirado\', false)">Retirar</button> ' +
-      (t.estado === 'agendada' ? '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'retirado\', true)">Retirar e preencher</button> ' : '') +
-      (p.falta ? '' : '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'faltou\', false)">Faltou</button>') + '</div>').join('') +
+      (t.estado === 'agendada' ? '<button class="pequeno secundario" onclick="removerPessoa(\'' + idj(p.id) + '\', \'retirado\', true)">Retirar e preencher</button>' : '') + '</div>').join('') +
     '<div class="cartao"><label>Acrescentar pessoa que também fez esta tarefa</label><select id="ed-mais"><option value="">Escolhe…</option>' + opcoes + '</select><button class="pequeno" id="ed-acrescentar">Acrescentar</button></div>' +
     '<p><button class="secundario" id="ed-cancelar">Cancelar tarefa</button></p>');
   $('#ed-acrescentar').onclick = () => {
