@@ -501,11 +501,12 @@ async function verGestao() {
     '<div><label>Fim da 1.ª fase (hora)</label><input id="cfg-hora-fase1" inputmode="numeric" value="' + esc(g.cfg.hora_fase1) + '"></div></div>' +
     '<p class="suave">"Quero fazer": até ao fim da 1.ª fase cada pessoa marca só 1 atividade (o Bar não conta); depois, até ao plano, pode marcar mais nas vagas que sobrarem. O plano gera a semana seguinte no seu dia e hora, e é também o fecho do "Quero fazer". O limite diário só conta tarefas fixas (não o Bar nem as extras). Depois de cada pessoa ter uma tarefa, começa uma nova volta. Se faltar gente, a vaga é preenchida na mesma por quem tem menos pontos.</p><button onclick="guardarConfig()">Guardar</button></div>';
 
-  h += '<h2>Atividades fixas</h2><p class="suave">Dias: 1 = segunda … 5 = sexta, 6 = sábado, 0 = domingo. As alterações contam a partir do plano seguinte.</p>' +
+  h += '<h2>Atividades fixas</h2><p class="suave">Dias: 1 = segunda … 5 = sexta, 6 = sábado, 0 = domingo. As alterações contam a partir do plano seguinte. Ordem de preenchimento: as vagas que sobram depois dos voluntários são preenchidas atividade a atividade, por esta ordem (1 = primeiro), com quem tem menos pontos; sem número, depois; o Bar fica sempre no fim.</p>' +
     g.atividades.concat([{ id: '', nome: '', hora_inicio: '', duracao_h: '', pessoas: '', dias_semana: '1,2,3,4,5', ativa: true }]).map((a, i) =>
       '<div class="cartao"><label>Nome</label><input id="at-nome-' + i + '" value="' + esc(a.nome) + '" placeholder="Nova atividade">' +
       '<div class="grelha"><div><label>Hora</label><input type="time" id="at-hora-' + i + '" value="' + esc(a.hora_inicio) + '"></div><div><label>Duração (h)</label><input id="at-dur-' + i + '" inputmode="decimal" value="' + esc(a.duracao_h === '' ? '' : fmt(a.duracao_h)) + '"></div>' +
-      '<div><label>Pessoas</label><input id="at-pes-' + i + '" inputmode="numeric" value="' + esc(a.pessoas) + '"></div><div><label>Dias</label><input id="at-dias-' + i + '" value="' + esc(a.dias_semana) + '"></div></div>' +
+      '<div><label>Pessoas</label><input id="at-pes-' + i + '" inputmode="numeric" value="' + esc(a.pessoas) + '"></div><div><label>Dias</label><input id="at-dias-' + i + '" value="' + esc(a.dias_semana) + '"></div>' +
+      '<div><label>Ordem de preenchimento</label><input id="at-ordem-' + i + '" inputmode="numeric" placeholder="vazio = depois" value="' + esc(a.ordem === null || a.ordem === undefined ? '' : a.ordem) + '"></div></div>' +
       '<div class="escolhas"><label><input type="checkbox" id="at-ativa-' + i + '" ' + (a.ativa ? 'checked' : '') + '>Ativa</label>' +
       '<label><input type="checkbox" id="at-opc-' + i + '" ' + (a.opcional ? 'checked' : '') + '>Só quando escolhida no quadro (ex.: corridas)</label>' +
       '<label><input type="checkbox" id="at-aberta-' + i + '" ' + (a.aberta ? 'checked' : '') + '>Todos os voluntários entram; as pessoas são um mínimo (ex.: Bar)</label></div>' +
@@ -636,7 +637,7 @@ function exportarSemana(segunda, modo) {
 function guardarConfig() { acaoAdmin('apiGuardarConfig', { limite_dia: val('cfg-dia'), multiplicador: val('cfg-mult'), dia_plano: val('cfg-dia-plano'), hora_plano: val('cfg-hora'), dia_fase1: val('cfg-dia-fase1'), hora_fase1: val('cfg-hora-fase1') }); }
 function guardarAtividade(i, id) {
   acaoAdmin('apiGuardarAtividade', { id: id, nome: val('at-nome-' + i), hora_inicio: val('at-hora-' + i), duracao_h: val('at-dur-' + i), pessoas: val('at-pes-' + i), dias_semana: val('at-dias-' + i),
-    ativa: $('#at-ativa-' + i).checked, opcional: $('#at-opc-' + i).checked, aberta: $('#at-aberta-' + i).checked });
+    ativa: $('#at-ativa-' + i).checked, opcional: $('#at-opc-' + i).checked, aberta: $('#at-aberta-' + i).checked, ordem: val('at-ordem-' + i) });
 }
 async function guardarCadete(id) {
   const ativo = $('#cd-ativo-' + id).checked;
